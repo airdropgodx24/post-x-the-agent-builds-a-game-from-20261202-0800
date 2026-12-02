@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PULSE DODGER</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #050510; color: #e8f6ff;
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif; overflow: hidden; }
+  #wrap { display: flex; flex-direction: column; align-items: center; justify-content: center;
+    min-height: 100vh; gap: 10px; }
+  h1 { margin: 0; font-size: 28px; letter-spacing: 6px; color: #7df9ff;
+    text-shadow: 0 0 14px #00cfff, 0 0 34px #0077ff; }
+  #hud { font-size: 16px; letter-spacing: 2px; color: #bfe9ff; }
+  #hud b { color: #ffd75e; font-size: 20px; }
+  canvas { background: radial-gradient(ellipse at 50% 30%, #101038 0%, #050510 70%);
+    border: 2px solid #1e4d7a; border-radius: 12px; box-shadow: 0 0 30px rgba(0,150,255,.35);
+    touch-action: none; cursor: none; max-width: 94vw; }
+  #msg { min-height: 24px; font-size: 15px; color: #9fd8ff; letter-spacing: 1px; }
+  button { background: #0b2a4d; color: #7df9ff; border: 1px solid #2f7fc4; border-radius: 8px;
+    padding: 8px 22px; font-size: 15px; letter-spacing: 2px; cursor: pointer; }
+  button:hover { background: #11406e; }
+  .hint { font-size: 12px; color: #5f87a8; letter-spacing: 1px; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <h1>PULSE DODGER</h1>
+  <div id="hud">SCORE <b id="score">0</b> &nbsp;·&nbsp; BEST <b id="best">0</b> &nbsp;·&nbsp; TIME <b id="time">0.0</b>s</div>
+  <canvas id="game" width="480" height="640"></canvas>
+  <div id="msg">Move with mouse, touch or arrow keys. Dodge the red spikes, catch the gold stars!</div>
+  <button id="startBtn">START</button>
+  <div class="hint">One hit ends the run. Speed rises every 5 seconds. Space also starts / restarts.</div>
+</div>
+<script>
+(function () {
+  var canvas = document.getElementById('game');
+  var ctx = canvas.getContext('2d');
+  var W = canvas.width, H = canvas.height;
+  var scoreEl = document.getElementById('score');
+  var bestEl = document.getElementById('best');
+  var timeEl = document.getElementById('time');
+  var msgEl = document.getElementById('msg');
+  var startBtn = document.getElementById('startBtn');
+
+  var best = 0;
+  try { best = parseInt(localStorage.getItem('pulseDodgerBest') || '0', 10) || 0; } catch (e) { best = 0; }
+  bestEl.textContent = best;
+
+  var player, spikes, stars, particles, running, score, elapsed, spawnTimer, starTimer, lastTs, keys;
+
+  function reset() {
+    player = { x: W / 2, y: H - 90, r: 14, tx: W / 2, ty: H - 90 };
+    spikes = []; stars = []; particles = [];
+    score = 0; elapsed = 0; spawnTimer = 0; starTimer = 0; keys = {};
+    scoreEl.textContent = '0'; timeEl.textContent = '0.0';
+  }
+  reset();
+
+  function speedScale() { return 1 + Math.floor(elapsed / 5) * 0.22; }
+
+  function spawnSpike() {
+    var x = 20 + Math.random() * (W - 40);
+    spikes.push({ x: x, y: -24, vy: (150 + Math.random() * 130) * speedScale(),
+      vx: (Math.random() - 0.5) * 40, size: 13 + Math.random() * 9, rot: Math.random() * 6.28, vr: (Math.random() - 0.5) * 3 });
+  }
+  function spawnStar() {
+    stars.push({ x: 24 + Math.random() * (W - 48), y: -20, vy: 110 + Math.random() * 60, r: 11, pulse: Math.random() * 6.28 });
+  }
+  function burst(x, y, color, n) {
+    for (var i = 0; i < n; i++) {
+      var a = Math.random() * 6.283, s = 40 + Math.random() * 180;
+      particles.push({ x: x, y: y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 0.5 + Math.random() * 0.4, color: color });
+    }
+  }
+
+  function gameOver() {
+    running = false;
+    burst(player.x, player.y, '#7df9ff', 42);
+    if (score > best) {
+      best = score; bestEl.textContent = best;
+      try { localStorage.setItem('pulseDodgerBest', String(best)); } catch (e) {}
+    }
+    msgEl.textContent = 'BOOM! Score ' + score + ' — press START or Space to run again.';
+    startBtn.textContent = 'RUN AGAIN';
+  }
+
+  function start() {
+    reset();
+    running = true;
+    msgEl.textContent = 'Dodge red, catch gold. Good luck!';
+    startBtn.textContent = 'RESTART';
+    lastTs = performance.now();
+    requestAnimationFrame(frame);
+  }
+
+  function frame(ts) {
+    var dt = Math.min(0.05, (ts - lastTs) / 1000);
+    lastTs = ts;
+    if (running) {
+      elapsed += dt;
+      timeEl.textContent = elapsed.toFixed(1);
+      // keyboard steering nudges the target
+      var kSpeed = 340 * dt;
+      if (keys.ArrowLeft) player.tx -= kSpeed;
+      if (keys.ArrowRight) player.tx += kSpeed;
+      if (keys.ArrowUp) player.ty -= kSpeed;
+      if (keys.ArrowDown) player.ty += kSpeed;
+      player.tx = Math.max(player.r, Math.min(W - player.r, player.tx));
+      player.ty = Math.max(player.r, Math.min(H - player.r, player.ty));
+      // smooth follow
+      player.x += (player.tx - player.x) * Math.min(1, dt * 14);
+      player.y += (player.ty - player.y) * Math.min(1, dt * 14);
+
+      spawnTimer -= dt;
+      if (spawnTimer <= 0) { spawnSpike(); spawnTimer = Math.max(0.16, 0.55 - elapsed * 0.008); }
+      starTimer -= dt;
+      if (starTimer <= 0) { spawnStar(); starTimer = 0.9 + Math.random() * 0.9; }
+
+      var i, s;
+      for (i = spikes.length - 1; i >= 0; i--) {
+        s = spikes[i];
+        s.y += s.vy * dt; s.x += s.vx * dt; s.rot += s.vr * dt;
+        if (s.y > H + 30) { spikes.splice(i, 1); score += 1; continue; }
+        var dx = s.x - player.x, dy = s.y - player.y;
+        if (dx * dx + dy * dy < Math.pow(s.size * 0.8 + player.r * 0.8, 2)) { gameOver(); }
+      }
+      for (i = stars.length - 1; i >= 0; i--) {
+        s = stars[i];
+        s.y += s.vy * dt; s.pulse += dt * 6;
+        if (s.y > H + 24) { stars.splice(i, 1); continue; }
+        var sx = s.x - player.x, sy = s.y - player.y;
+        if (sx * sx + sy * sy < Math.pow(s.r + player.r + 4, 2)) {
+          stars.splice(i, 1); score += 10; burst(s.x, s.y, '#ffd75e', 14);
+        }
+      }
+      scoreEl.textContent = score;
+    }
+    for (var j = particles.length - 1; j >= 0; j--) {
+      var p = particles[j];
+      p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 220 * dt; p.life -= dt;
+      if (p.life <= 0) particles.splice(j, 1);
+    }
+    draw();
+    if (running || particles.length > 0) requestAnimationFrame(frame);
+  }
+
+  function drawStar(x, y, r, pulse) {
+    var rr = r * (1 + 0.15 * Math.sin(pulse));
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.beginPath();
+    for (var i = 0; i < 10; i++) {
+      var ang = (i * Math.PI) / 5 - Math.PI / 2;
+      var rad = i % 2 === 0 ? rr : rr * 0.45;
+      var px = Math.cos(ang) * rad, py = Math.sin(ang) * rad;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fillStyle = '#ffd75e';
+    ctx.shadowColor = '#ffaa00'; ctx.shadowBlur = 14;
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawSpike(s) {
+    ctx.save();
+    ctx.translate(s.x, s.y);
+    ctx.rotate(s.rot);
+    ctx.beginPath();
+    ctx.moveTo(0, -s.size);
+    ctx.lineTo(s.size * 0.75, s.size * 0.8);
+    ctx.lineTo(-s.size * 0.75, s.size * 0.8);
+    ctx.closePath();
+    ctx.fillStyle = '#ff3355';
+    ctx.shadowColor = '#ff0033'; ctx.shadowBlur = 12;
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function draw() {
+    ctx.clearRect(0, 0, W, H);
+    // faint starfield
+    ctx.fillStyle = 'rgba(160,210,255,0.5)';
+    for (var i = 0; i < 40; i++) {
+      var fx = (i * 137.5) % W, fy = (i * 89.3 + elapsed * (12 + i % 5 * 6)) % H;
+      ctx.fillRect(fx, fy, 2, 2);
+    }
+    var k;
+    for (k = 0; k < stars.length; k++) drawStar(stars[k].x, stars[k].y, stars[k].r, stars[k].pulse);
+    for (k = 0; k < spikes.length; k++) drawSpike(spikes[k]);
+    for (k = 0; k < particles.length; k++) {
+      var p = particles[k];
+      ctx.globalAlpha = Math.max(0, p.life);
+      ctx.fillStyle = p.color;
+      ctx.fillRect(p.x - 2, p.y - 2, 4, 4);
+    }
+    ctx.globalAlpha = 1;
+    if (running) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(player.x, player.y, player.r, 0, 6.283);
+      ctx.fillStyle = '#7df9ff';
+      ctx.shadowColor = '#00cfff'; ctx.shadowBlur = 22;
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(player.x, player.y, player.r * 0.45, 0, 6.283);
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+      ctx.restore();
+    }
+    if (!running && elapsed === 0) {
+      ctx.fillStyle = '#bfe9ff';
+      ctx.font = 'bold 26px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('READY?', W / 2, H / 2 - 10);
+      ctx.font = '15px sans-serif';
+      ctx.fillText('Press START — dodge red spikes, catch gold stars', W / 2, H / 2 + 22);
+    }
+  }
+  draw();
+
+  function setTarget(clientX, clientY) {
+    var rect = canvas.getBoundingClientRect();
+    player.tx = (clientX - rect.left) * (W / rect.width);
+    player.ty = (clientY - rect.top) * (H / rect.height);
+  }
+  canvas.addEventListener('mousemove', function (e) { setTarget(e.clientX, e.clientY); });
+  canvas.addEventListener('touchmove', function (e) {
+    e.preventDefault();
+    if (e.touches[0]) setTarget(e.touches[0].clientX, e.touches[0].clientY);
+  }, { passive: false });
+  canvas.addEventListener('touchstart', function (e) {
+    if (e.touches[0]) setTarget(e.touches[0].clientX, e.touches[0].clientY);
+  }, { passive: true });
+  window.addEventListener('keydown', function (e) {
+    keys[e.key] = true;
+    if (e.key === ' ') { e.preventDefault(); start(); }
+    if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].indexOf(e.key) >= 0) e.preventDefault();
+  });
+  window.addEventListener('keyup', function (e) { keys[e.key] = false; });
+  startBtn.addEventListener('click', start);
+})();
+</script>
+</body>
+</html>
